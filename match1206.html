@@ -96,12 +96,44 @@
 
 <script type="module">
 import { APP_VERSION, AUDIO } from "./js/config.js";
-import { unlockAudio, scheduleRead, stopAll, setVolume, playSoundCheck, currentCtxTime } from "./js/audio.js";
-import { ctxToEpoch, readDurationSec } from "./js/core.js";
+import { buildToneTimeline, ctxToEpoch } from "./js/core.js";
 
-const PAGE_VERSION = "match1206-v1";
+const PAGE_VERSION = "match1206-v2";
+// 開始音と、開始音から最初の電子音までの間は、公開版の新しいアプリ（qurihara/magikaruta v0.17.0、2026-12-04）の仕様に合わせる。
+// 開始音はド・ミ・ソを0.07秒おきに上がる分散和音（三角波、各音0.45秒で消える、全体0.59秒）。
+// 開始音が鳴り終わってから最初の電子音までの無音を、読みごとに1.2〜2.0秒から一様に無作為に選ぶ。
+// この2点はこのページの中だけで実装し、lab.html と公開版（index.html）の音は変えない。
+const CUE = { notesHz: [523.25, 659.25, 783.99], stepSec: 0.07, noteSec: 0.45, wave: "triangle", gain: 0.75, durationSec: 0.59 };
+const CUE_SILENCE_SEC = { min: 1.2, max: 2.0 };
+const drawPrepGapSec = () => Math.round((CUE.durationSec + CUE_SILENCE_SEC.min + Math.random() * (CUE_SILENCE_SEC.max - CUE_SILENCE_SEC.min)) * 1000) / 1000;
+
+let ctx = null, master = null, live = [];
+function audioCtx() { if (!ctx) { ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" }); master = ctx.createGain(); master.gain.value = 0.8; master.connect(ctx.destination); } return ctx; }
+async function unlockAudio() { try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (_) {} const c = audioCtx(); if (c.state !== "running") { try { await c.resume(); } catch (_) {} } try { const s = c.createBufferSource(); s.buffer = c.createBuffer(1, 1, c.sampleRate); s.connect(c.destination); s.start(0); } catch (_) {} return c.state; }
+function setVolume(v) { audioCtx(); master.gain.value = Math.max(0, Math.min(1, Number(v))); }
+function currentCtxTime() { return ctx ? ctx.currentTime : null; }
+function stopAll() { for (const o of live) { try { o.stop(); } catch (_) {} } live = []; }
+function tone(c, { when, durationSec, hz, wave = "sine", gainScale = 1, decay = false, decayTo = 0.25 }) {
+  const o = c.createOscillator(), e = c.createGain(); o.type = wave; o.frequency.value = hz;
+  const a = Math.min(AUDIO.attackSec, durationSec / 4), r = Math.min(AUDIO.releaseSec, durationSec / 4);
+  e.gain.setValueAtTime(0, when); e.gain.linearRampToValueAtTime(gainScale, when + a);
+  if (decay) e.gain.exponentialRampToValueAtTime(Math.max(0.001, gainScale * decayTo), when + durationSec - r); else e.gain.setValueAtTime(gainScale, when + durationSec - r);
+  e.gain.linearRampToValueAtTime(0, when + durationSec); o.connect(e); e.connect(master); o.start(when); o.stop(when + durationSec + 0.02);
+  live.push(o); o.onended = () => { live = live.filter((x) => x !== o); };
+}
+function cue(c, when) { CUE.notesHz.forEach((hz, i) => tone(c, { when: when + i * CUE.stepSec, durationSec: CUE.noteSec, hz, wave: CUE.wave, gainScale: CUE.gain, decay: true, decayTo: 0.002 })); }
+function scheduleRead({ count, tSec, prepGapSec }) {
+  const c = audioCtx(); const perfNow = performance.now(), ctxNow = c.currentTime, epochNow = Date.now();
+  const events = buildToneTimeline({ startCtx: ctxNow + AUDIO.leadSec, count, tSec, prepGapSec });
+  for (const e of events) {
+    if (e.role === "prep") cue(c, e.at);
+    else if (e.role === "tone") tone(c, { when: e.at, durationSec: e.durationSec, hz: AUDIO.toneHz });
+    else tone(c, { when: e.at, durationSec: e.durationSec, hz: 1760 });
+  }
+  return { events, base: { perfNow, ctxNow, epochNow, timeOrigin: performance.timeOrigin }, outputLatencySec: typeof c.outputLatency === "number" ? c.outputLatency : null, baseLatencySec: typeof c.baseLatency === "number" ? c.baseLatency : null };
+}
+function playSoundCheck() { const c = audioCtx(); const at = c.currentTime + 0.1; cue(c, at); [0, 0.4].forEach((d) => tone(c, { when: at + 1.6 + d, durationSec: 0.08, hz: AUDIO.toneHz })); tone(c, { when: at + 2.4, durationSec: AUDIO.lastDurationSec, hz: 1760 }); }
 const KEY = "majikaruta-1206:v1:state";
-const PREP_GAP = 1.0;
 // 12/6 の割り当て（案P3、2026-12-04 に栗原さんが決定）。1P は組の名前の先の人、2P は後の人。
 const PLAN = [
   ["組1", "X1", "X3", 0.4, 0], ["組1", "X1", "X3", 0.4, 3], ["組1", "X1", "X3", 0.4, 0],
@@ -171,9 +203,10 @@ async function doRead(again = false) {
   const g = game();
   const value = again ? lastRead.value : a.deal.order[a.reads.length];
   if (value == null) return;
-  const r = scheduleRead({ count: value, kind: 0, tSec: g.t, prepGapSec: PREP_GAP });
+  const prepGapSec = drawPrepGapSec();
+  const r = scheduleRead({ count: value, tSec: g.t, prepGapSec });
   const side = a.deal.black.includes(value) ? "black" : a.deal.red.includes(value) ? "red" : "blank";
-  const rec = { index: a.reads.length, value, side, replay: again, tSec: g.t,
+  const rec = { index: a.reads.length, value, side, replay: again, tSec: g.t, prepGapSec,
     events: r.events.map((e) => ({ role: e.role, n: e.index, epochMs: Math.round(ctxToEpoch(e.at, r.base) * 10) / 10, ctx: e.at })),
     base: r.base, outputLatencySec: r.outputLatencySec, baseLatencySec: r.baseLatencySec };
   if (again) a.replays.push(rec); else { a.reads.push(rec); lastRead = rec; }
@@ -210,7 +243,7 @@ $("redeal").onclick = () => {
 $("read").onclick = () => doRead(false);
 $("again").onclick = () => doRead(true);
 $("stop").onclick = () => { stopAll(); playing = false; const a = attempt(); if (a && lastRead) lastRead.stoppedAt = new Date().toISOString(); save(); render(); };
-$("test").onclick = async () => { await unlockAudio(); setVolume(+$("vol").value); playSoundCheck(1); };
+$("test").onclick = async () => { await unlockAudio(); setVolume(+$("vol").value); playSoundCheck(); };
 $("vol").oninput = () => setVolume(+$("vol").value);
 $("win1").onclick = () => finish("1P");
 $("win2").onclick = () => finish("2P");
