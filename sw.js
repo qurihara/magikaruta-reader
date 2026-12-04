@@ -7,11 +7,12 @@
 // 外部の書体（Google Fonts）は写さない。読めなくても、端末の書体で崩れずに表示する。
 // ==========================
 
-const CACHE = "majikaruta-reader-v0.7.0";
+const CACHE = "majikaruta-reader-v0.8.0";
 const FILES = [
   "./",
   "index.html",
   "lab.html",
+  "match1206.html",
   "css/style.css",
   "css/lab.css",
   "js/config.js",

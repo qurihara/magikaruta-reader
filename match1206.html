@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>まじかるた 12/6 計測A 読み上げ</title>
+<style>
+  :root { --ink:#222; --bg:#f6f3ec; --card:#fff; --red:#c8321e; --green:#2f5d50; --fast:#7a2fd0; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:14px 16px 40px; font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif; background:var(--bg); color:var(--ink); font-size:18px; line-height:1.5; }
+  h1 { font-size:20px; margin:0 0 8px; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:stretch; }
+  .box { background:var(--card); border:1px solid #ccc; border-radius:12px; padding:12px 16px; margin:10px 0; }
+  .cond { border:4px solid var(--green); }
+  .cond.fast { border-color: var(--fast); }
+  .big { font-size:30px; font-weight:700; }
+  .huge { font-size:44px; font-weight:800; letter-spacing:.04em; }
+  .cards { font-size:40px; font-weight:800; letter-spacing:.08em; }
+  .red { color:var(--red); }
+  .tag { display:inline-block; padding:2px 10px; border-radius:999px; background:#eee; margin-right:6px; font-size:16px; }
+  .tag.fast { background:var(--fast); color:#fff; }
+  button { font-size:20px; padding:12px 18px; border-radius:10px; border:1px solid #888; background:#fff; color:var(--ink); }
+  button:disabled { opacity:.35; }
+  #read { font-size:40px; padding:28px 10px; width:100%; background:var(--green); color:#fff; border:none; }
+  #read.playing { background:#999; }
+  .danger { border-color: var(--red); color: var(--red); }
+  table { border-collapse: collapse; width:100%; font-size:16px; }
+  td, th { border-bottom:1px solid #ddd; padding:4px 6px; text-align:left; }
+  tr.cur { background:#fff3c4; }
+  tr.done td { color:#888; }
+  .state { font-size:26px; font-weight:700; text-align:center; padding:6px; }
+  .muted { color:#666; font-size:15px; }
+  #dots span { display:inline-block; width:22px; height:22px; border-radius:50%; background:#ddd; margin:2px; }
+  #dots span.on { background:var(--green); }
+</style>
+</head>
+<body>
+<h1>まじかるた 12月6日 計測A 読み上げ（<span id="ver"></span>）</h1>
+
+<div class="box cond" id="condBox">
+  <div><span class="tag" id="gameNo"></span><span class="tag" id="tTag"></span><span class="tag" id="blankTag"></span></div>
+  <div class="huge" id="pairLabel"></div>
+  <div class="muted" id="condNote"></div>
+</div>
+
+<div class="box" id="dealBox">
+  <div id="dealEmpty">「配る札を決める」を押すと、このゲームで配る札が出ます。</div>
+  <div id="dealShow" hidden>
+    <div><b>1P（<span id="p1name"></span>）に配る 黒（スペード）</b></div>
+    <div class="cards" id="blackCards"></div>
+    <div><b class="red">2P（<span id="p2name"></span>）に配る 赤（ハート）</b></div>
+    <div class="cards red" id="redCards"></div>
+    <div>脇に除く空札：<b id="blankCards"></b></div>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button id="deal">配る札を決める</button>
+    <button id="redeal">配り直す（やり直し）</button>
+  </div>
+</div>
+
+<div class="box">
+  <div class="state" id="state">待機中</div>
+  <div id="dots"></div>
+  <button id="read" disabled>読む（スペースキー）</button>
+  <div class="row" style="margin-top:10px">
+    <button id="again" disabled>直前の札を読み直す</button>
+    <button id="stop" disabled>止める</button>
+    <button id="test">音を試す</button>
+    <label class="muted">音量 <input id="vol" type="range" min="0" max="1" step="0.05" value="0.8"></label>
+  </div>
+</div>
+
+<div class="box">
+  <div><b>ゲームの終わり</b>（自陣の札が先に無くなった人の勝ち）</div>
+  <div class="row" style="margin-top:6px">
+    <button id="win1">1P の勝ち</button>
+    <button id="win2">2P の勝ち</button>
+    <button id="abort" class="danger">中断として記録</button>
+  </div>
+  <div class="muted">押すと記録を保存し、記録のファイルを書き出して、次のゲームへ進みます。</div>
+</div>
+
+<div class="box">
+  <div><b>12ゲームの順番</b>（行を押すと、そのゲームに移ります）</div>
+  <table id="plan"></table>
+</div>
+
+<div class="box">
+  <div class="row">
+    <button id="exportAll">全部の記録を書き出す</button>
+    <button id="reset" class="danger">記録をすべて消して最初から</button>
+  </div>
+  <div class="muted" id="saved"></div>
+</div>
+
+<script type="module">
+import { APP_VERSION, AUDIO } from "./js/config.js";
+import { unlockAudio, scheduleRead, stopAll, setVolume, playSoundCheck, currentCtxTime } from "./js/audio.js";
+import { ctxToEpoch, readDurationSec } from "./js/core.js";
+
+const PAGE_VERSION = "match1206-v1";
+const KEY = "majikaruta-1206:v1:state";
+const PREP_GAP = 1.0;
+// 12/6 の割り当て（案P3、2026-12-04 に栗原さんが決定）。1P は組の名前の先の人、2P は後の人。
+const PLAN = [
+  ["組1", "X1", "X3", 0.4, 0], ["組1", "X1", "X3", 0.4, 3], ["組1", "X1", "X3", 0.4, 0],
+  ["組2", "X2", "X4", 0.4, 3], ["組2", "X2", "X4", 0.4, 0], ["組2", "X2", "X4", 0.4, 3],
+  ["組3", "X1", "X4", 0.2, 0], ["組3", "X1", "X4", 0.2, 3], ["組3", "X1", "X4", 0.2, 0],
+  ["組4", "X2", "X3", 0.2, 3], ["組4", "X2", "X3", 0.2, 0], ["組4", "X2", "X3", 0.2, 3],
+].map(([group, p1, p2, t, blank], i) => ({ no: i + 1, group, p1, p2, t, blank, within: (i % 3) + 1 }));
+
+const $ = (id) => document.getElementById(id);
+const FACE = (v) => ({ 1: "A", 11: "J", 12: "Q", 13: "K" })[v] || String(v);
+const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+let S = load();
+let playing = false, timer = null, lastRead = null;
+
+function blankState() { return { pageVersion: PAGE_VERSION, appVersion: APP_VERSION, created: new Date().toISOString(), cur: 0, games: PLAN.map((p) => ({ ...p, attempts: [] })) }; }
+function load() { try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.games && s.games.length === 12) return s; } catch (_) {} return blankState(); }
+function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); $("saved").textContent = "端末に保存済み " + new Date().toLocaleTimeString("ja-JP"); } catch (e) { $("saved").textContent = "端末への保存に失敗：" + e; } }
+function game() { return S.games[S.cur]; }
+function attempt() { const g = game(); const a = g.attempts[g.attempts.length - 1]; return a && !a.result ? a : null; }
+
+function newDeal() {
+  const g = game(); const max = g.blank ? 13 : 12; const per = g.blank ? 5 : 6;
+  const s = shuffle([...Array(max).keys()].map((x) => x + 1));
+  const sort = (a) => a.slice().sort((x, y) => x - y);
+  return { black: sort(s.slice(0, per)), red: sort(s.slice(per, 2 * per)), blanks: sort(s.slice(2 * per)), order: shuffle([...Array(max).keys()].map((x) => x + 1)) };
+}
+
+function render() {
+  const g = game(); const a = attempt();
+  $("ver").textContent = `v${APP_VERSION} / ${PAGE_VERSION}`;
+  $("gameNo").textContent = `ゲーム ${g.no} / 12`;
+  $("tTag").textContent = `音の間隔 ${g.t} 秒`; $("tTag").className = "tag" + (g.t < 0.3 ? " fast" : "");
+  $("blankTag").textContent = g.blank ? "空札3枚・1人5枚" : "空札なし・1人6枚";
+  $("condBox").className = "box cond" + (g.t < 0.3 ? " fast" : "");
+  $("pairLabel").textContent = `${g.group}（${g.p1} 対 ${g.p2}）の ${g.within} ゲーム目`;
+  $("condNote").textContent = (g.t < 0.3 ? "後半：音の間隔が速い（0.2秒）。" : "前半：音の間隔は標準（0.4秒）。") + (g.blank ? "空札が読まれたら、どの札にも触れてはいけません。" : "");
+  $("p1name").textContent = g.p1; $("p2name").textContent = g.p2;
+  if (a) {
+    $("dealEmpty").hidden = true; $("dealShow").hidden = false;
+    $("blackCards").textContent = a.deal.black.map(FACE).join("　");
+    $("redCards").textContent = a.deal.red.map(FACE).join("　");
+    $("blankCards").textContent = a.deal.blanks.length ? a.deal.blanks.map(FACE).join("　") : "なし";
+  } else { $("dealEmpty").hidden = false; $("dealShow").hidden = true; }
+  const n = a ? a.reads.length : 0, total = a ? a.deal.order.length : (g.blank ? 13 : 12);
+  $("dots").innerHTML = Array.from({ length: total }, (_, i) => `<span class="${i < n ? "on" : ""}"></span>`).join("");
+  $("deal").disabled = !!a || playing; $("redeal").disabled = !a || playing;
+  $("read").disabled = !a || playing || n >= total; $("read").className = playing ? "playing" : "";
+  $("again").disabled = !a || playing || !lastRead; $("stop").disabled = !playing;
+  ["win1", "win2", "abort"].forEach((id) => { $(id).disabled = !a || playing; });
+  $("state").textContent = playing ? "読んでいます" : !a ? "配る札を決めてください" : n >= total ? "全部読みました。勝敗を押してください" : `${n} / ${total} 回読みました`;
+  $("plan").innerHTML = "<tr><th>番号</th><th>組</th><th>1P 黒</th><th>2P 赤</th><th>間隔</th><th>空札</th><th>結果</th></tr>" + S.games.map((x, i) => {
+    const done = x.attempts.find((t) => t.result && t.result !== "中断");
+    const res = x.attempts.filter((t) => t.result).map((t) => t.result).join("、");
+    return `<tr data-i="${i}" class="${i === S.cur ? "cur" : ""} ${done ? "done" : ""}"><td>${x.no}</td><td>${x.group}</td><td>${x.p1}</td><td>${x.p2}</td><td>${x.t}秒</td><td>${x.blank ? "3枚" : "なし"}</td><td>${res}</td></tr>`;
+  }).join("");
+  document.querySelectorAll("#plan tr[data-i]").forEach((tr) => tr.onclick = () => {
+    if (playing) return; const i = +tr.dataset.i; if (i === S.cur) return;
+    if (attempt() && !confirm("いまのゲームは勝敗を記録していません。移動しますか（配った札の記録は残ります）")) return;
+    S.cur = i; lastRead = null; save(); render();
+  });
+}
+
+async function doRead(again = false) {
+  const a = attempt(); if (!a || playing) return;
+  await unlockAudio(); setVolume(+$("vol").value);
+  const g = game();
+  const value = again ? lastRead.value : a.deal.order[a.reads.length];
+  if (value == null) return;
+  const r = scheduleRead({ count: value, kind: 0, tSec: g.t, prepGapSec: PREP_GAP });
+  const side = a.deal.black.includes(value) ? "black" : a.deal.red.includes(value) ? "red" : "blank";
+  const rec = { index: a.reads.length, value, side, replay: again, tSec: g.t,
+    events: r.events.map((e) => ({ role: e.role, n: e.index, epochMs: Math.round(ctxToEpoch(e.at, r.base) * 10) / 10, ctx: e.at })),
+    base: r.base, outputLatencySec: r.outputLatencySec, baseLatencySec: r.baseLatencySec };
+  if (again) a.replays.push(rec); else { a.reads.push(rec); lastRead = rec; }
+  save(); playing = true; render();
+  const endAt = r.events[r.events.length - 1].at + AUDIO.lastDurationSec + 0.3;
+  const tick = () => { if (!playing) return; if ((currentCtxTime() ?? 0) >= endAt) { playing = false; render(); } else timer = setTimeout(tick, 50); };
+  tick();
+}
+
+function download(obj, name) {
+  const b = new Blob([JSON.stringify(obj, null, 1)], { type: "application/json" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+}
+const stamp = () => new Date().toISOString().replace(/[:.]/g, "-");
+
+function finish(result) {
+  const a = attempt(); if (!a) return;
+  if (result === "中断" && !confirm("このゲームを中断として記録しますか")) return;
+  a.result = result; a.endedAt = new Date().toISOString(); save();
+  const g = game();
+  download({ pageVersion: PAGE_VERSION, appVersion: APP_VERSION, game: { no: g.no, group: g.group, p1: g.p1, p2: g.p2, t: g.t, blank: g.blank }, attempt: a }, `match1206_game${String(g.no).padStart(2, "0")}_${stamp()}.json`);
+  lastRead = null;
+  if (result !== "中断" && S.cur < 11) S.cur++;
+  save(); render();
+}
+
+$("deal").onclick = () => { const g = game(); g.attempts.push({ startedAt: new Date().toISOString(), deal: newDeal(), reads: [], replays: [] }); lastRead = null; save(); render(); };
+$("redeal").onclick = () => {
+  const a = attempt(); if (!a) return;
+  if (a.reads.length && !confirm("すでに読み始めています。このゲームをやり直しとして記録し、配り直しますか")) return;
+  a.result = "やり直し"; a.endedAt = new Date().toISOString();
+  game().attempts.push({ startedAt: new Date().toISOString(), deal: newDeal(), reads: [], replays: [] }); lastRead = null; save(); render();
+};
+$("read").onclick = () => doRead(false);
+$("again").onclick = () => doRead(true);
+$("stop").onclick = () => { stopAll(); playing = false; const a = attempt(); if (a && lastRead) lastRead.stoppedAt = new Date().toISOString(); save(); render(); };
+$("test").onclick = async () => { await unlockAudio(); setVolume(+$("vol").value); playSoundCheck(1); };
+$("vol").oninput = () => setVolume(+$("vol").value);
+$("win1").onclick = () => finish("1P");
+$("win2").onclick = () => finish("2P");
+$("abort").onclick = () => finish("中断");
+$("exportAll").onclick = () => download(S, `match1206_all_${stamp()}.json`);
+$("reset").onclick = () => { if (!confirm("記録をすべて消します。先に「全部の記録を書き出す」で保存しましたか")) return; if (!confirm("本当に消しますか")) return; S = blankState(); lastRead = null; save(); render(); };
+document.addEventListener("keydown", (e) => { if (e.code === "Space" && !e.repeat && e.target.tagName !== "INPUT") { e.preventDefault(); doRead(false); } });
+if ("wakeLock" in navigator) { const lock = () => navigator.wakeLock.request("screen").catch(() => {}); lock(); document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") lock(); }); }
+render();
+</script>
+</body>
+</html>
